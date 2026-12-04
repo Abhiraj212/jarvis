@@ -6,6 +6,7 @@ import android.os.Build;
 import android.Manifest;
 import android.content.pm.PackageManager;
 import android.content.Intent;
+import android.net.Uri;
 import android.speech.RecognizerIntent;
 import android.speech.SpeechRecognizer;
 import android.speech.RecognitionListener;
@@ -60,7 +61,17 @@ public class MainActivity extends Activity {
         root.setBackgroundColor(Color.rgb(5,11,22)); scroll.addView(root);
         TextView logo = text("J.A.R.V.I.S",30,cyan); logo.setGravity(Gravity.CENTER); root.addView(logo);
         TextView sub = text("OFFLINE VOICE CONTROL  •  ESP8266",11,Color.LTGRAY); sub.setGravity(Gravity.CENTER); root.addView(sub);
-        space(root,22);
+        space(root,16);
+        root.addView(text("ASSISTANT QUICK ACTIONS",14,cyan));
+        Button youtube = button("OPEN YOUTUBE"); root.addView(youtube);
+        youtube.setOnClickListener(v -> openApp("com.google.android.youtube","https://www.youtube.com"));
+        Button whatsapp = button("OPEN WHATSAPP"); root.addView(whatsapp);
+        whatsapp.setOnClickListener(v -> openApp("com.whatsapp","https://www.whatsapp.com"));
+        Button dial = button("OPEN PHONE DIALER"); root.addView(dial);
+        dial.setOnClickListener(v -> openDialer(""));
+        Button web = button("WEB SEARCH"); root.addView(web);
+        web.setOnClickListener(v -> searchWeb(""));
+        space(root,12);
         status = text("● READY | Configure NodeMCU connection",14,Color.rgb(120,235,170));
         status.setPadding(14,16,14,16); status.setBackground(bg(Color.rgb(12,25,38),cyan)); root.addView(status);
         space(root,18); root.addView(text("NODEMCU NETWORK",14,cyan));
@@ -109,7 +120,55 @@ public class MainActivity extends Activity {
         String s=phrase.toLowerCase(Locale.US); heard.setText("Heard: "+phrase);
         if (s.contains("light on") || s.contains("lights on") || s.contains("chalu") || s.contains("चालू") || s.contains("jalao") || s.contains("जला")) send("LIGHT_ON");
         else if (s.contains("light off") || s.contains("lights off") || s.contains("band") || s.contains("बंद") || s.contains("bujhao")) send("LIGHT_OFF");
-        else status.setText("Command not recognized. Try light on/off.");
+        else if (s.contains("youtube")) openApp("com.google.android.youtube","https://www.youtube.com");
+        else if (s.contains("whatsapp message") || s.contains("message on whatsapp")) {
+            int cut = s.indexOf("whatsapp message");
+            if (cut < 0) cut = s.indexOf("message on whatsapp");
+            String message = phrase.substring(Math.min(phrase.length(), cut + (s.contains("whatsapp message") ? 16 : 18))).trim();
+            if (message.isEmpty()) openApp("com.whatsapp","https://www.whatsapp.com");
+            else shareWhatsAppText(message);
+        }
+        else if (s.contains("whatsapp")) openApp("com.whatsapp","https://www.whatsapp.com");
+        else if (s.startsWith("call ")) {
+            String number = phrase.substring(5).replaceAll("[^+0-9]","");
+            openDialer(number);
+        }
+        else if (s.startsWith("search ")) searchWeb(phrase.substring(7).trim());
+        else status.setText("Command not recognized. Try lights, YouTube, WhatsApp, call or search.");
+    }
+    private void openApp(String packageName, String fallbackUrl) {
+        try {
+            Intent launch = getPackageManager().getLaunchIntentForPackage(packageName);
+            if (launch != null) startActivity(launch);
+            else startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(fallbackUrl)));
+            status.setText("Opening app...");
+        } catch (Exception e) { status.setText("Could not open app: " + e.getMessage()); }
+    }
+    private void openDialer(String number) {
+        try {
+            Intent i = new Intent(Intent.ACTION_DIAL);
+            if (number != null && !number.isEmpty()) i.setData(Uri.parse("tel:" + number));
+            startActivity(i);
+        } catch (Exception e) { status.setText("Dialer unavailable: " + e.getMessage()); }
+    }
+    private void searchWeb(String query) {
+        try {
+            Intent i = new Intent(Intent.ACTION_WEB_SEARCH);
+            if (query != null && !query.isEmpty()) i.putExtra(android.app.SearchManager.QUERY, query);
+            startActivity(i);
+        } catch (Exception e) {
+            try { startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse("https://www.google.com/search?q=" + Uri.encode(query == null ? "" : query)))); }
+            catch (Exception ignored) { status.setText("No browser available."); }
+        }
+    }
+    private void shareWhatsAppText(String message) {
+        try {
+            Intent send = new Intent(Intent.ACTION_SEND);
+            send.setType("text/plain");
+            send.putExtra(Intent.EXTRA_TEXT, message);
+            startActivity(Intent.createChooser(send, "Choose WhatsApp to review and send"));
+            status.setText("Choose WhatsApp and review the message before sending.");
+        } catch (Exception e) { status.setText("Sharing unavailable: " + e.getMessage()); }
     }
     private void send(final String command) {
         final String host=ipField.getText().toString().trim(), token=tokenField.getText().toString().trim();
