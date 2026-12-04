@@ -13,6 +13,10 @@ import android.view.inputmethod.InputMethodManager;
 import android.widget.*;
 import android.util.Base64;
 import org.json.*;
+import com.google.mlkit.vision.common.InputImage;
+import com.google.mlkit.vision.text.TextRecognition;
+import com.google.mlkit.vision.text.TextRecognizer;
+import com.google.mlkit.vision.text.latin.TextRecognizerOptions;
 import java.net.*;
 import java.io.*;
 import java.util.*;
@@ -25,6 +29,8 @@ public class MainActivity extends Activity {
     private String endpoint, model;
     private static final String PREF="jarvis_config";
     private static final String KEY_ALIAS="jarvis_api_key_v1";
+    private static final int PICK_IMAGE=4101, PICK_TEXT=4102;
+    private TextView workOutput;
 
     @Override public void onCreate(Bundle b) {
         super.onCreate(b);
@@ -70,6 +76,8 @@ public class MainActivity extends Activity {
         Button home=btn("⌂  HOME"); root.addView(home); home.setOnClickListener(v->showHome());
         Button chat=btn("✧  AI CHAT"); root.addView(chat); chat.setOnClickListener(v->showChat());
         Button settings=btn("⚙  AI PROVIDER SETTINGS"); root.addView(settings); settings.setOnClickListener(v->showSettings());
+        Button studio=btn("▤  OCR & FILE STUDIO"); root.addView(studio); studio.setOnClickListener(v->showOcr());
+        Button research=btn("◎  WEB RESEARCH"); root.addView(research); research.setOnClickListener(v->showResearch());
     }
     private void showHome() {
         shell("COMMAND CENTER","OFFLINE-FIRST PERSONAL ASSISTANT");
@@ -82,6 +90,8 @@ public class MainActivity extends Activity {
         Button wa=btn("OPEN WHATSAPP"); root.addView(wa); wa.setOnClickListener(v->openApp("com.whatsapp","https://whatsapp.com"));
         Button web=btn("SEARCH THE WEB"); root.addView(web); web.setOnClickListener(v->searchWeb(""));
         Button voice=btn("VOICE COMMAND"); root.addView(voice); voice.setOnClickListener(v->listen());
+        Button ocr=btn("OCR & FILE STUDIO"); root.addView(ocr); ocr.setOnClickListener(v->showOcr());
+        Button research=btn("WEB RESEARCH"); root.addView(research); research.setOnClickListener(v->showResearch());
         space(root,12); root.addView(label("MODULE STATUS",14,CYAN));
         TextView modules=label("✓ Local command router\n✓ Configurable AI chat foundation\n✓ Provider/model settings\n○ OCR and document extraction\n○ Web research with citations\n○ Local GGUF model runtime\n○ Assistant role / Home activation\n○ File and image analysis",13,WHITE);
         modules.setTypeface(Typeface.DEFAULT); modules.setPadding(14,14,14,14); modules.setBackground(shape(PANEL,0)); root.addView(modules);
@@ -153,7 +163,7 @@ public class MainActivity extends Activity {
         Button save=btn("SAVE PROVIDER SETTINGS"); root.addView(save);
         save.setOnClickListener(v->{
             String e=ep.getText().toString().trim(), m=md.getText().toString().trim(), k=key.getText().toString().trim();
-            if(!e.startsWith("https://")||m.isEmpty()){status.setText("Use an HTTPS endpoint and enter a model ID.");return;}
+            boolean local=e.startsWith("http://127.0.0.1")||e.startsWith("http://localhost"); if((!e.startsWith("https://")&&!local)||m.isEmpty()){status.setText("Use HTTPS, or localhost HTTP for a local Termux server, and enter a model ID.");return;}
             try { if(!k.isEmpty())saveSecret(k); endpoint=e; model=m;
                 getPreferences(0).edit().putString("endpoint",e).putString("model",m).apply();
                 status.setText("Settings saved on this device."); key.setText("");
@@ -161,7 +171,7 @@ public class MainActivity extends Activity {
         });
         Button clear=btn("CLEAR SAVED API KEY"); root.addView(clear);
         clear.setOnClickListener(v->{try{deleteSecret();status.setText("Saved key cleared.");}catch(Exception e){status.setText("Could not clear key.");}});
-        TextView note=label("Use a provider you trust. API usage may cost money. Set a free model/provider in its dashboard and check its current limits. API key is encrypted with Android Keystore on supported devices.",12,Color.LTGRAY);
+        TextView note=label("Use a provider you trust. API usage may cost money. For a local Termux llama-server, set endpoint to http://127.0.0.1:8080/v1/chat/completions and model to the server model ID. Local HTTP is accepted only for localhost. API key is encrypted with Android Keystore on supported devices.",12,Color.LTGRAY);
         note.setTypeface(Typeface.DEFAULT); root.addView(note); nav();
     }
     private void saveSecret(String value)throws Exception {
@@ -200,6 +210,68 @@ public class MainActivity extends Activity {
         try{Intent i=new Intent(Intent.ACTION_WEB_SEARCH); if(!q.isEmpty())i.putExtra(android.app.SearchManager.QUERY,q); startActivity(i);}
         catch(Exception e){startActivity(new Intent(Intent.ACTION_VIEW,Uri.parse("https://www.google.com/search?q="+Uri.encode(q))));}
     }
+
+    private void showOcr() {
+        shell("OCR & FILE STUDIO","ON-DEVICE IMAGE OCR • EXPLICIT FILE PICKER");
+        Button image=btn("PICK IMAGE AND EXTRACT TEXT"); root.addView(image);
+        image.setOnClickListener(v->{Intent i=new Intent(Intent.ACTION_OPEN_DOCUMENT);i.setType("image/*");i.addCategory(Intent.CATEGORY_OPENABLE);startActivityForResult(i,PICK_IMAGE);});
+        Button file=btn("IMPORT TEXT DOCUMENT"); root.addView(file);
+        file.setOnClickListener(v->{Intent i=new Intent(Intent.ACTION_OPEN_DOCUMENT);i.setType("text/*");i.addCategory(Intent.CATEGORY_OPENABLE);startActivityForResult(i,PICK_TEXT);});
+        Button ask=btn("ANALYZE EXTRACTED TEXT WITH AI"); root.addView(ask);
+        ask.setOnClickListener(v->{String t=workOutput==null?"":workOutput.getText().toString();if(t.trim().isEmpty()){status.setText("Import an image or text file first.");return;}askFromStudio(t);});
+        workOutput=label("Choose an image for on-device OCR or a text document. Files are opened only after you select them.",13,WHITE);
+        workOutput.setTypeface(Typeface.DEFAULT);workOutput.setPadding(14,14,14,14);workOutput.setBackground(shape(PANEL,0));root.addView(workOutput);nav();
+    }
+    @Override protected void onActivityResult(int requestCode,int resultCode,Intent data) {
+        super.onActivityResult(requestCode,resultCode,data);
+        if(resultCode!=RESULT_OK||data==null||data.getData()==null)return;
+        Uri uri=data.getData();
+        if(requestCode==PICK_IMAGE) {
+            try {
+                InputImage image=InputImage.fromFilePath(this,uri);
+                TextRecognizer recognizer=TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS);
+                if(workOutput!=null)workOutput.setText("Reading image on this device…");
+                recognizer.process(image).addOnSuccessListener(result->{if(workOutput!=null)workOutput.setText(result.getText().isEmpty()?"No readable text found.":result.getText());recognizer.close();})
+                .addOnFailureListener(e->{if(workOutput!=null)workOutput.setText("OCR failed: "+e.getMessage());recognizer.close();});
+            } catch(Exception e){if(workOutput!=null)workOutput.setText("Could not open image: "+e.getMessage());}
+        } else if(requestCode==PICK_TEXT) {
+            try(InputStream in=getContentResolver().openInputStream(uri);ByteArrayOutputStream out=new ByteArrayOutputStream()){
+                byte[] b=new byte[4096];int n;while((n=in.read(b))!=-1&&out.size()<500000)out.write(b,0,n);
+                if(workOutput!=null)workOutput.setText(new String(out.toByteArray(),"UTF-8"));
+            }catch(Exception e){if(workOutput!=null)workOutput.setText("Could not read document: "+e.getMessage());}
+        }
+    }
+    private void showResearch() {
+        shell("WEB RESEARCH","SEARCH THE WEB OR EXTRACT A PUBLIC WEB PAGE");
+        EditText query=field("Search topic or paste https:// page URL","",false);root.addView(query);
+        Button search=btn("SEARCH WEB");root.addView(search);search.setOnClickListener(v->{String q=query.getText().toString().trim();if(!q.isEmpty())searchWeb(q);});
+        Button extract=btn("EXTRACT PAGE TEXT");root.addView(extract);extract.setOnClickListener(v->{String u=query.getText().toString().trim();if(!u.startsWith("https://")){status.setText("Enter a public HTTPS page URL.");return;}extractPage(u);});
+        workOutput=label("Page extraction downloads public page text. It does not bypass logins, paywalls, or site restrictions.",13,WHITE);
+        workOutput.setTypeface(Typeface.DEFAULT);workOutput.setPadding(14,14,14,14);workOutput.setBackground(shape(PANEL,0));root.addView(workOutput);nav();
+    }
+    private void extractPage(String address) {
+        if(workOutput!=null)workOutput.setText("Fetching page…");
+        new Thread(()->{String result;try{
+            HttpURLConnection c=(HttpURLConnection)new URL(address).openConnection();c.setConnectTimeout(12000);c.setReadTimeout(15000);
+            c.setRequestProperty("User-Agent","Mozilla/5.0 JARVIS Android");c.setInstanceFollowRedirects(true);
+            int code=c.getResponseCode();if(code<200||code>=300)throw new Exception("HTTP "+code);
+            InputStream in=c.getInputStream();ByteArrayOutputStream out=new ByteArrayOutputStream();byte[] b=new byte[4096];int n;
+            while((n=in.read(b))!=-1&&out.size()<350000)out.write(b,0,n);in.close();c.disconnect();
+            String html=new String(out.toByteArray(),"UTF-8");
+            html=html.replaceAll("(?is)<(script|style|noscript)[^>]*>.*?</\\1>"," ");
+            result=html.replaceAll("(?s)<[^>]+>"," ").replace("&nbsp;"," ").replace("&amp;","&").replace("&lt;","<").replace("&gt;",">").replaceAll("\\s+"," ").trim();
+            if(result.length()>12000)result=result.substring(0,12000)+"… [truncated]";
+            if(result.isEmpty())result="No readable page text found.";
+        }catch(Exception e){result="Page extraction failed: "+e.getMessage();}
+        final String answer=result;runOnUiThread(()->{if(workOutput!=null)workOutput.setText(answer);});}).start();
+    }
+    private void askFromStudio(String text) {
+        String key=readSecret();if(key.isEmpty()){status.setText("Configure an AI provider first. Extracted text remains on this device.");return;}
+        final String q="Analyze the following extracted content. Give a concise summary and key points:\\n"+text.substring(0,Math.min(10000,text.length()));
+        new Thread(()->{String answer;try{answer=askProvider(endpoint,model,key,q);}catch(Exception e){answer="Analysis failed: "+e.getMessage();}
+            final String out=answer;runOnUiThread(()->{if(workOutput!=null)workOutput.setText(out);});}).start();
+    }
+
     private void listen() {
         if(!SpeechRecognizer.isRecognitionAvailable(this)){status.setText("Speech recognition service unavailable.");return;}
         try {
@@ -210,7 +282,7 @@ public class MainActivity extends Activity {
                 public void onEndOfSpeech(){status.setText("Processing voice…");}
                 public void onError(int e){status.setText("Voice error "+e);}
                 public void onPartialResults(Bundle b){} public void onEvent(int e,Bundle b){}
-                public void onResults(Bundle b){ArrayList<String>a=b.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION); if(a!=null&&!a.isEmpty()){if(prompt!=null){prompt.setText(a.get(0));sendPrompt();}else if(routeLocal(a.get(0))){}else showChat();} r.destroy();}
+                public void onResults(Bundle b){ArrayList<String>a=b.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION); if(a!=null&&!a.isEmpty()){if(prompt!=null){prompt.setText(a.get(0));sendPrompt();}else {String spoken=a.get(0); showChat(); prompt.setText(spoken); sendPrompt();}} r.destroy();}
             });
             Intent i=new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH); i.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL,RecognizerIntent.LANGUAGE_MODEL_FREE_FORM); i.putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE,true); r.startListening(i);
         }catch(Exception e){status.setText("Could not start voice recognition.");}
