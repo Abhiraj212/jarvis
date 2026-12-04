@@ -30,7 +30,8 @@ public class MainActivity extends Activity {
     private static final String PREF="jarvis_config";
     private static final String KEY_ALIAS="jarvis_api_key_v1";
     private static final int PICK_IMAGE=4101, PICK_TEXT=4102;
-    private TextView workOutput;
+    private TextView workOutput, thinkingMessage;
+    private static final int REQ_MIC=7201;
 
     @Override public void onCreate(Bundle b) {
         super.onCreate(b);
@@ -117,15 +118,15 @@ public class MainActivity extends Activity {
         prompt.setText(""); addMessage("YOU",q);
         if(routeLocal(q))return;
         String apiKey=readSecret();
-        if(apiKey.isEmpty()){addMessage("JARVIS","No AI provider configured. Open AI Provider Settings and add your own API endpoint, model and key. Local commands still work offline.");return;}
-        addMessage("JARVIS","Thinking…");
+        if(apiKey.isEmpty()&&!isLocalEndpoint(endpoint)){addMessage("JARVIS","No AI provider configured. Open AI Provider Settings and add your own API endpoint, model and key. Local commands still work offline.");return;}
+        thinkingMessage=label("JARVIS\\nThinking…",14,CYAN); thinkingMessage.setTypeface(Typeface.DEFAULT); thinkingMessage.setPadding(13,12,13,12); thinkingMessage.setBackground(shape(PANEL,0)); messages.addView(thinkingMessage);
         final String ep=endpoint, md=model, key=apiKey;
         new Thread(()->{
             String answer;
             try { answer=askProvider(ep,md,key,q); }
             catch(Exception e){answer="AI request failed: "+e.getMessage();}
             final String out=answer;
-            runOnUiThread(()->addMessage("JARVIS",out));
+            runOnUiThread(()->{if(thinkingMessage!=null&&thinkingMessage.getParent()==messages)messages.removeView(thinkingMessage);addMessage("JARVIS",out);});
         }).start();
     }
     private boolean routeLocal(String q) {
@@ -137,10 +138,11 @@ public class MainActivity extends Activity {
         if(s.startsWith("call ")){String n=q.substring(5).replaceAll("[^+0-9]","");startActivity(new Intent(Intent.ACTION_DIAL,Uri.parse("tel:"+n)));addMessage("JARVIS","Opened dialer. Review before calling.");return true;}
         return false;
     }
+    private boolean isLocalEndpoint(String ep){return ep!=null&&(ep.startsWith("http://127.0.0.1")||ep.startsWith("http://localhost"));}
     private String askProvider(String ep,String md,String key,String q)throws Exception {
         HttpURLConnection c=(HttpURLConnection)new URL(ep).openConnection();
         c.setRequestMethod("POST"); c.setConnectTimeout(15000); c.setReadTimeout(45000); c.setDoOutput(true);
-        c.setRequestProperty("Content-Type","application/json"); c.setRequestProperty("Authorization","Bearer "+key);
+        c.setRequestProperty("Content-Type","application/json"); if(key!=null&&!key.isEmpty())c.setRequestProperty("Authorization","Bearer "+key);
         JSONObject msg=new JSONObject(); msg.put("role","user"); msg.put("content",q);
         JSONObject payload=new JSONObject(); payload.put("model",md); payload.put("messages",new JSONArray().put(msg));
         payload.put("temperature",0.4); payload.put("max_tokens",700);
@@ -266,13 +268,16 @@ public class MainActivity extends Activity {
         final String answer=result;runOnUiThread(()->{if(workOutput!=null)workOutput.setText(answer);});}).start();
     }
     private void askFromStudio(String text) {
-        String key=readSecret();if(key.isEmpty()){status.setText("Configure an AI provider first. Extracted text remains on this device.");return;}
+        String key=readSecret();if(key.isEmpty()&&!isLocalEndpoint(endpoint)){status.setText("Configure an AI provider first. Extracted text remains on this device.");return;}
         final String q="Analyze the following extracted content. Give a concise summary and key points:\\n"+text.substring(0,Math.min(10000,text.length()));
         new Thread(()->{String answer;try{answer=askProvider(endpoint,model,key,q);}catch(Exception e){answer="Analysis failed: "+e.getMessage();}
             final String out=answer;runOnUiThread(()->{if(workOutput!=null)workOutput.setText(out);});}).start();
     }
 
+    @Override public void onRequestPermissionsResult(int requestCode,String[] permissions,int[] grantResults){super.onRequestPermissionsResult(requestCode,permissions,grantResults);if(requestCode==REQ_MIC){if(grantResults.length>0&&grantResults[0]==android.content.pm.PackageManager.PERMISSION_GRANTED)listen();else if(status!=null)status.setText("Microphone permission was not granted.");}}
+
     private void listen() {
+        if(android.os.Build.VERSION.SDK_INT>=23 && checkSelfPermission(android.Manifest.permission.RECORD_AUDIO)!=android.content.pm.PackageManager.PERMISSION_GRANTED){requestPermissions(new String[]{android.Manifest.permission.RECORD_AUDIO},REQ_MIC);return;}
         if(!SpeechRecognizer.isRecognitionAvailable(this)){status.setText("Speech recognition service unavailable.");return;}
         try {
             SpeechRecognizer r=SpeechRecognizer.createSpeechRecognizer(this);
